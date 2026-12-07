@@ -1,5 +1,5 @@
 fastapi
-yt-dlp[default,curl-cffi]==2026.11.23
+yt-dlp[default,curl-cffi]==2026.12.6
 imageio-ffmpeg
 httpx
 python-multipart
