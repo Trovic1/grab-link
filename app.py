@@ -91,7 +91,9 @@ def _is_stream(fmt: dict) -> bool:
 
 def _ytdlp(url: str, audio: bool, gif: bool = False) -> dict:
     opts = {
-        "quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True,
+        # X: with noplaylist yt-dlp only looks at media #1 and rejects GIF posts ("is not a video").
+        "quiet": True, "no_warnings": True, "skip_download": True,
+        "noplaylist": not re.search(r"(^|[/.])(x|twitter|fxtwitter|vxtwitter|fixupx)\.com/", url, re.I),
         "socket_timeout": 20, "retries": 2,
         # GIFs have no sound, so one video-only stream is enough (and quicker to convert).
         "format": "ba/b" if audio else "bv*[height<=720][vcodec^=avc]/bv*[height<=720]/b[height<=720]/bv*/b" if gif else
