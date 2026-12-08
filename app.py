@@ -89,11 +89,12 @@ def _is_stream(fmt: dict) -> bool:
     return str(fmt.get("protocol", "")).startswith(("m3u8", "http_dash"))
 
 
-def _ytdlp(url: str, audio: bool) -> dict:
+def _ytdlp(url: str, audio: bool, gif: bool = False) -> dict:
     opts = {
         "quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True,
         "socket_timeout": 20, "retries": 2,
-        "format": "ba/b" if audio else
+        # GIFs have no sound, so one video-only stream is enough (and quicker to convert).
+        "format": "ba/b" if audio else "bv*[height<=720][vcodec^=avc]/bv*[height<=720]/b[height<=720]/bv*/b" if gif else
         f"bv*[vcodec^=avc][height<={MAX_H}]+ba[ext=m4a]/b[ext=mp4][acodec!=none]/bv*[height<={MAX_H}]+ba/b",
     }
     if COOKIES:
@@ -121,6 +122,9 @@ def _ytdlp(url: str, audio: bool) -> dict:
             has_video = any((f.get("vcodec") or "none") != "none" for f in fmts) or ext in VID_EXT
             if audio:
                 kind, out_ext = "mp3", "mp3"
+            elif gif and has_video:
+                kind, out_ext = "gif", "gif"
+                urls, heads = urls[:1], heads[:1]
             elif ext in IMG_EXT and not has_video:
                 kind, out_ext = "direct", ext
             elif len(fmts) > 1 or _is_stream(fmts[0]):
@@ -130,10 +134,10 @@ def _ytdlp(url: str, audio: bool) -> dict:
             out.append({
                 "title": title,
                 "thumb": it.get("thumbnail") or info.get("thumbnail"),
-                "media": "audio" if audio else ("video" if has_video else "image"),
+                "media": "audio" if audio else ("gif" if kind == "gif" else "video" if has_video else "image"),
                 "duration": it.get("duration"),
                 "job": {"k": kind, "u": urls, "h": heads, "n": f"{safe_name(title)}.{out_ext}",
-                        "t": title, "a": it.get("uploader") or info.get("uploader")},
+                        "t": title, "a": it.get("uploader") or info.get("uploader"), "d": it.get("duration")},
             })
         if not out:
             raise yt_dlp.utils.DownloadError("No media found")
@@ -231,9 +235,10 @@ async def info(url: str, mode: str = "video"):
     if not re.match(r"^https?://", url, re.I):
         raise HTTPException(400, "Paste a full link that starts with http")
     audio = mode == "audio"
+    gif = mode == "gif"
     err = None
     try:
-        data = await asyncio.to_thread(_ytdlp, url, audio)
+        data = await asyncio.to_thread(_ytdlp, url, audio, gif)
     except Exception as e:  # noqa: BLE001
         err = str(e)
         data = None
@@ -243,6 +248,14 @@ async def info(url: str, mode: str = "video"):
             data = None
     if not data:
         return JSONResponse({"error": friendly(err or ""), "detail": (err or "")[:300]}, status_code=422)
+    if gif:
+        # Fallback finds plain video files; turn those into GIFs too. Pictures stay as they are.
+        for it in data["items"]:
+            job = it["job"]
+            if it["media"] == "video" and job["k"] in ("direct", "remux"):
+                job["k"], job["u"], job["h"] = "gif", job["u"][:1], job["h"][:1]
+                job["n"] = job["n"].rsplit(".", 1)[0] + ".gif"
+                it["media"] = "gif"
     for it in data["items"]:
         it["token"] = sign(it.pop("job"))
     return data
@@ -292,6 +305,16 @@ async def file(req: Request):
             args += ["-metadata", f"artist={job['a']}"]
         return StreamingResponse(_ffmpeg_stream([*args, "-f", "mp3", "pipe:1"]),
                                  media_type="audio/mpeg", headers=headers)
+
+    if kind == "gif":
+        # X takes GIFs up to 15 MB: long clips get fewer frames and a smaller size to stay under it.
+        dur = float(job.get("d") or 0)
+        fps, width = (15, 480) if dur <= 12 else (12, 400) if dur <= 25 else (10, 320)
+        vf = (f"fps={fps},scale='min({width},iw)':-2:flags=lanczos,split[a][b];"
+              "[a]palettegen=max_colors=192:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4")
+        args = [*_ff_headers(heads[0]), "-t", "40", "-i", urls[0], "-an", "-vf", vf,
+                "-loop", "0", "-f", "gif", "pipe:1"]
+        return StreamingResponse(_ffmpeg_stream(args), media_type="image/gif", headers=headers)
 
     if kind == "remux":
         args = []
